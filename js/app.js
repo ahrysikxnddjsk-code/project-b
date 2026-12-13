@@ -1,0 +1,788 @@
+/**
+ * app.js — 旅帳通 SplitTrip 應用控制層
+ * 職責：管理前端狀態、綁定事件、呼叫 DataService / AiService / Engine 並觸發 Renderers 更新畫面。
+ */
+(function (global) {
+  const { Engine, DataService, AiService, Renderers } = global.SplitTrip;
+  const appEl = document.getElementById("app");
+  const modalRoot = document.getElementById("modal-root");
+  const toastRoot = document.getElementById("toast-root");
+
+  const state = {
+    user: null,
+    trips: [],
+    currentTrip: null,
+    activeTab: "overview",       // overview | editor | settlement | members
+    categoryFilter: "全部",
+    settleSubTab: "transfers",   // transfers | balances
+    draft: null
+  };
+
+  function todayStr() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await copyTextToClipboard(text);
+        return;
+      } catch (_) {}
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+
+  function showToast(message, type = "default") {
+    const el = document.createElement("div");
+    el.className = `toast ${type}`;
+    el.textContent = message;
+    toastRoot.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 2600);
+  }
+
+  function openModal(innerHtml) {
+    modalRoot.innerHTML = `<div class="modal-panel">${innerHtml}</div>`;
+    modalRoot.classList.remove("hidden");
+  }
+
+  function closeModal() {
+    modalRoot.classList.add("hidden");
+    modalRoot.innerHTML = "";
+  }
+
+  function createFreshDraft(trip, existingExpense = null) {
+    const allIds = trip.members.map((m) => m.memberId);
+    const myMember = trip.members.find((m) => m.uid === state.user.uid || m.name === state.user.displayName);
+    const defaultPayerId = myMember ? myMember.memberId : (trip.members[0]?.memberId || "");
+
+    if (existingExpense) {
+      return {
+        expenseId: existingExpense.expenseId,
+        title: existingExpense.title,
+        totalAmount: existingExpense.totalAmount,
+        payerId: existingExpense.payerId,
+        category: existingExpense.category || "採買",
+        date: existingExpense.date || todayStr(),
+        isSubItemSplit: !!existingExpense.isSubItemSplit,
+        subItems: existingExpense.subItems.map((s) => ({
+          itemName: s.itemName,
+          amount: s.amount,
+          participantIds: [...s.participantIds]
+        }))
+      };
+    }
+
+    return {
+      expenseId: null,
+      title: "",
+      totalAmount: "",
+      payerId: defaultPayerId,
+      category: "採買",
+      date: todayStr(),
+      isSubItemSplit: false,
+      subItems: [
+        { itemName: "全員平分", amount: "", participantIds: [...allIds] }
+      ]
+    };
+  }
+
+  function render() {
+    if (!state.user) {
+      appEl.innerHTML = Renderers.renderLoginView(DataService.getDemoAccounts());
+      return;
+    }
+
+    if (!state.currentTrip) {
+      appEl.innerHTML = Renderers.renderHubView(state.user, state.trips);
+      return;
+    }
+
+    if (state.activeTab === "editor" && !state.draft) {
+      state.draft = createFreshDraft(state.currentTrip);
+    }
+
+    const settlement = Engine.calculateTripSettlement(
+      state.currentTrip.members,
+      state.currentTrip.expenses
+    );
+
+    appEl.innerHTML = Renderers.renderTripShell({
+      user: state.user,
+      trip: state.currentTrip,
+      activeTab: state.activeTab,
+      settlement,
+      categoryFilter: state.categoryFilter,
+      draft: state.draft,
+      settleSubTab: state.settleSubTab
+    });
+  }
+
+  async function refreshTripsAndCurrent(keepTripId = null) {
+    if (!state.user) return;
+    state.trips = await DataService.listTripsForUser(state.user.uid);
+    const targetId = keepTripId || (state.currentTrip && state.currentTrip.tripId);
+    if (targetId) {
+      state.currentTrip = await DataService.getTrip(targetId);
+    }
+    render();
+  }
+
+  // ---------- 彈窗介面 ----------
+  function showCreateTripModal() {
+    openModal(`
+      <div class="modal-header">
+        <h3>建立新行程帳本</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <form id="create-trip-form">
+        <div class="form-group">
+          <label class="form-label" for="new-trip-name">行程名稱 *</label>
+          <input id="new-trip-name" class="form-input" type="text" placeholder="例如：宜蘭兩天一夜露營" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="new-trip-date">日期區間</label>
+          <input id="new-trip-date" class="form-input" type="text" placeholder="例如：2026/09/10 - 09/11" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="new-trip-members">同行成員姓名（以逗號或換行分隔，系統會自動加入您）</label>
+          <textarea id="new-trip-members" class="form-textarea" placeholder="小華, 阿傑, 美玲, 大衛"></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+          <button type="submit" class="btn btn-primary">建立並取得邀請碼</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function showJoinTripModal() {
+    openModal(`
+      <div class="modal-header">
+        <h3>輸入邀請碼加入行程</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <form id="join-trip-form">
+        <div class="form-group">
+          <label class="form-label" for="join-code-input">6 碼行程邀請碼 *</label>
+          <input id="join-code-input" class="form-input" type="text" maxlength="8" placeholder="示範行程邀請碼：KT2026" style="text-transform:uppercase;letter-spacing:2px;font-weight:700;" required />
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+          <button type="submit" class="btn btn-primary">加入行程</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function showAddMemberModal() {
+    openModal(`
+      <div class="modal-header">
+        <h3>新增行程暫代成員</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <form id="add-member-form">
+        <div class="form-group">
+          <label class="form-label" for="guest-member-name">成員名稱 *</label>
+          <input id="guest-member-name" class="form-input" type="text" placeholder="例如：小琪" required />
+        </div>
+        <p style="font-size:12.5px;color:var(--text-muted);margin:0;">可先新增成員以便分帳，待對方登入並輸入邀請碼後即會自動綁定同名成員。</p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+          <button type="submit" class="btn btn-primary">新增成員</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function showAccountMenuModal() {
+    const demos = DataService.getDemoAccounts();
+    openModal(`
+      <div class="modal-header">
+        <h3>帳號與視角切換</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px;padding:12px;background:var(--bg-subtle);border-radius:12px;margin-bottom:14px;">
+        ${Renderers.avatarHtml(state.user.displayName, state.user.avatarColor, "avatar-lg")}
+        <div>
+          <div style="font-weight:800;font-size:16px;">${Renderers.esc(state.user.displayName)}</div>
+          <div style="font-size:12.5px;color:var(--text-muted);">${Renderers.esc(state.user.email)}</div>
+        </div>
+      </div>
+      <div class="quick-accounts-label" style="margin-top:8px;">快速切換其他成員視角（驗證個人收支顯示）：</div>
+      <div class="quick-account-grid">
+        ${demos.map((acc) => `
+          <button type="button" class="quick-account-btn" data-action="switch-demo-user" data-uid="${Renderers.esc(acc.uid)}">
+            ${Renderers.avatarHtml(acc.displayName, acc.avatarColor, "avatar-sm")}
+            <div>
+              <span class="qa-name">${Renderers.esc(acc.displayName)}</span>
+              <span class="qa-role">${Renderers.esc(acc.roleHint)}</span>
+            </div>
+          </button>
+        `).join("")}
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-ghost" data-action="logout">登出帳號</button>
+        <button type="button" class="btn btn-secondary" data-action="close-modal">關閉</button>
+      </div>
+    `);
+  }
+
+  function showExpenseDetailModal(expenseId) {
+    const trip = state.currentTrip;
+    const exp = trip.expenses.find((e) => e.expenseId === expenseId);
+    if (!exp) return;
+    const nameOf = (id) => (trip.members.find((m) => m.memberId === id)?.name || "未知");
+    const shares = Engine.calculateExpenseShares(exp);
+
+    openModal(`
+      <div class="modal-header">
+        <h3>${Renderers.CATEGORY_ICONS[exp.category] || "🧾"} ${Renderers.esc(exp.title)}</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <div style="background:var(--primary-tint);padding:14px;border-radius:12px;margin-bottom:14px;">
+        <div style="font-size:12.5px;color:var(--text-muted);">總金額 · 墊付人：${Renderers.esc(nameOf(exp.payerId))} · ${Renderers.esc(exp.date || "")}</div>
+        <div style="font-size:26px;font-weight:800;color:var(--primary-dark);">${Engine.formatCurrency(exp.totalAmount)}</div>
+      </div>
+
+      <div style="font-size:13.5px;font-weight:800;margin-bottom:8px;">分攤項目明細</div>
+      ${exp.subItems.map((sub) => {
+        const per = sub.participantIds.length > 0 ? Engine.formatCurrency(sub.amount / sub.participantIds.length) : "-";
+        return `
+          <div style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;margin-bottom:8px;background:var(--bg-subtle);">
+            <div style="display:flex;justify-content:space-between;font-weight:700;">
+              <span>${Renderers.esc(sub.itemName)}</span>
+              <span>${Engine.formatCurrency(sub.amount)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+              ${sub.participantIds.length} 人平分（每人 ${per}）：${sub.participantIds.map(nameOf).join("、")}
+            </div>
+          </div>
+        `;
+      }).join("")}
+
+      <div style="font-size:13.5px;font-weight:800;margin:12px 0 8px;">本筆各成員應攤總計</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">
+        ${Object.keys(shares).map((pid) => `
+          <span class="split-tag">${Renderers.esc(nameOf(pid))}：${Engine.formatCurrency(shares[pid])}</span>
+        `).join("")}
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-danger-ghost" data-action="delete-expense" data-expense-id="${Renderers.esc(exp.expenseId)}">刪除</button>
+        <button type="button" class="btn btn-primary" data-action="edit-expense" data-expense-id="${Renderers.esc(exp.expenseId)}">編輯花費</button>
+      </div>
+    `);
+  }
+
+  function showAiReceiptModal() {
+    openModal(`
+      <div class="modal-header">
+        <h3>✨ AI 收據明細解析（W13 模擬服務）</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <p style="font-size:13px;color:var(--text-secondary);margin-top:0;">
+        貼上賣場收據或購物清單文字，AI 會自動區分「食物零食（全員）」與「酒類飲品（指定分攤）」，並直接填入子項目彈性拆帳表單。
+      </p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+        ${AiService.SAMPLE_RECEIPTS.map((s, idx) => `
+          <button type="button" class="btn btn-outline btn-sm" data-action="fill-ai-sample" data-sample-idx="${idx}">${Renderers.esc(s.label)}</button>
+        `).join("")}
+      </div>
+      <form id="ai-parse-form">
+        <div class="form-group">
+          <label class="form-label" for="ai-receipt-input">收據 / 購物清單文字（每行一項：品名 金額）</label>
+          <textarea id="ai-receipt-input" class="form-textarea" placeholder="烤肉肉片組 1680&#10;洋芋片 520&#10;海尼根啤酒一手 960" required></textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+          <button type="submit" id="ai-submit-btn" class="btn btn-primary">開始 AI 智慧拆帳</button>
+        </div>
+      </form>
+    `);
+  }
+
+  // ---------- 同步草稿輸入 ----------
+  function syncDraftInputsFromDom() {
+    if (state.activeTab !== "editor" || !state.draft) return;
+    const titleEl = document.getElementById("exp-title");
+    const totalEl = document.getElementById("exp-total");
+    const payerEl = document.getElementById("exp-payer");
+    const catEl = document.getElementById("exp-category");
+    const dateEl = document.getElementById("exp-date");
+    if (titleEl) state.draft.title = titleEl.value;
+    if (totalEl) state.draft.totalAmount = totalEl.value === "" ? "" : Number(totalEl.value);
+    if (payerEl) state.draft.payerId = payerEl.value;
+    if (catEl) state.draft.category = catEl.value;
+    if (dateEl) state.draft.date = dateEl.value;
+
+    document.querySelectorAll("[data-field='sub-name']").forEach((el) => {
+      const idx = Number(el.dataset.idx);
+      if (state.draft.subItems[idx]) state.draft.subItems[idx].itemName = el.value;
+    });
+    document.querySelectorAll("[data-field='sub-amount']").forEach((el) => {
+      const idx = Number(el.dataset.idx);
+      if (state.draft.subItems[idx]) {
+        state.draft.subItems[idx].amount = el.value === "" ? "" : Number(el.value);
+      }
+    });
+  }
+
+  // ---------- 全域事件委派 ----------
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) {
+      if (e.target === modalRoot) closeModal();
+      return;
+    }
+
+    const action = btn.dataset.action;
+
+    try {
+      if (action === "close-modal") {
+        closeModal();
+        return;
+      }
+
+      if (action === "demo-login" || action === "switch-demo-user") {
+        const uid = btn.dataset.uid;
+        state.user = await DataService.signInDemo(uid);
+        closeModal();
+        await refreshTripsAndCurrent();
+        showToast(`已登入為「${state.user.displayName}」`, "success");
+        return;
+      }
+
+      if (action === "logout") {
+        await DataService.signOut();
+        state.user = null;
+        state.currentTrip = null;
+        state.draft = null;
+        closeModal();
+        render();
+        showToast("已登出帳號");
+        return;
+      }
+
+      if (action === "open-account-menu") {
+        showAccountMenuModal();
+        return;
+      }
+
+      if (action === "open-create-trip") {
+        showCreateTripModal();
+        return;
+      }
+
+      if (action === "open-join-trip") {
+        showJoinTripModal();
+        return;
+      }
+
+      if (action === "open-add-member") {
+        showAddMemberModal();
+        return;
+      }
+
+      if (action === "reset-demo") {
+        await DataService.resetDemoData();
+        state.currentTrip = null;
+        await refreshTripsAndCurrent();
+        showToast("已還原預設示範行程資料", "success");
+        return;
+      }
+
+      if (action === "open-trip") {
+        const tripId = btn.dataset.tripId;
+        state.currentTrip = await DataService.getTrip(tripId);
+        state.activeTab = "overview";
+        state.categoryFilter = "全部";
+        state.draft = null;
+        render();
+        return;
+      }
+
+      if (action === "go-hub") {
+        state.currentTrip = null;
+        state.draft = null;
+        await refreshTripsAndCurrent();
+        return;
+      }
+
+      if (action === "switch-tab") {
+        const tab = btn.dataset.tab;
+        if (tab === "editor" && !state.draft && state.currentTrip) {
+          state.draft = createFreshDraft(state.currentTrip);
+        }
+        state.activeTab = tab;
+        render();
+        return;
+      }
+
+      if (action === "start-new-expense") {
+        state.draft = createFreshDraft(state.currentTrip);
+        state.activeTab = "editor";
+        render();
+        return;
+      }
+
+      if (action === "cancel-editor") {
+        state.draft = null;
+        state.activeTab = "overview";
+        render();
+        return;
+      }
+
+      if (action === "filter-category") {
+        state.categoryFilter = btn.dataset.category;
+        render();
+        return;
+      }
+
+      if (action === "open-expense-detail") {
+        showExpenseDetailModal(btn.dataset.expenseId);
+        return;
+      }
+
+      if (action === "edit-expense") {
+        const exp = state.currentTrip.expenses.find((x) => x.expenseId === btn.dataset.expenseId);
+        if (exp) {
+          state.draft = createFreshDraft(state.currentTrip, exp);
+          state.activeTab = "editor";
+          closeModal();
+          render();
+        }
+        return;
+      }
+
+      if (action === "delete-expense") {
+        const expId = btn.dataset.expenseId;
+        state.currentTrip = await DataService.deleteExpense(state.currentTrip.tripId, expId);
+        state.draft = null;
+        state.activeTab = "overview";
+        closeModal();
+        render();
+        showToast("已刪除花費並重新計算結算", "success");
+        return;
+      }
+
+      if (action === "toggle-sub-member") {
+        syncDraftInputsFromDom();
+        const idx = Number(btn.dataset.idx);
+        const mid = btn.dataset.memberId;
+        const list = state.draft.subItems[idx].participantIds;
+        const pos = list.indexOf(mid);
+        if (pos >= 0) list.splice(pos, 1);
+        else list.push(mid);
+        render();
+        return;
+      }
+
+      if (action === "select-all-sub") {
+        syncDraftInputsFromDom();
+        const idx = Number(btn.dataset.idx);
+        state.draft.subItems[idx].participantIds = state.currentTrip.members.map((m) => m.memberId);
+        render();
+        return;
+      }
+
+      if (action === "clear-all-sub") {
+        syncDraftInputsFromDom();
+        const idx = Number(btn.dataset.idx);
+        state.draft.subItems[idx].participantIds = [];
+        render();
+        return;
+      }
+
+      if (action === "add-subitem") {
+        syncDraftInputsFromDom();
+        const allIds = state.currentTrip.members.map((m) => m.memberId);
+        state.draft.subItems.push({
+          itemName: `子項目 ${state.draft.subItems.length + 1}`,
+          amount: "",
+          participantIds: [...allIds]
+        });
+        render();
+        return;
+      }
+
+      if (action === "remove-subitem") {
+        syncDraftInputsFromDom();
+        const idx = Number(btn.dataset.idx);
+        if (state.draft.subItems.length > 1) {
+          state.draft.subItems.splice(idx, 1);
+          render();
+        }
+        return;
+      }
+
+      if (action === "sync-total-from-subs") {
+        syncDraftInputsFromDom();
+        const sum = Engine.roundMoney(
+          state.draft.subItems.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
+        );
+        state.draft.totalAmount = sum;
+        render();
+        showToast(`已同步總金額為 ${Engine.formatCurrency(sum)}`, "success");
+        return;
+      }
+
+      if (action === "open-ai-modal") {
+        syncDraftInputsFromDom();
+        showAiReceiptModal();
+        return;
+      }
+
+      if (action === "fill-ai-sample") {
+        const sample = AiService.SAMPLE_RECEIPTS[Number(btn.dataset.sampleIdx)];
+        if (sample) {
+          const ta = document.getElementById("ai-receipt-input");
+          if (ta) ta.value = sample.text;
+          ta.dataset.sampleTitle = sample.title;
+          ta.dataset.sampleCategory = sample.category;
+        }
+        return;
+      }
+
+      if (action === "switch-settle-subtab") {
+        state.settleSubTab = btn.dataset.subtab;
+        render();
+        return;
+      }
+
+      if (action === "toggle-paid") {
+        const key = btn.dataset.key;
+        state.currentTrip = await DataService.toggleSettlementPaid(state.currentTrip.tripId, key);
+        render();
+        showToast("已更新還款狀態", "success");
+        return;
+      }
+
+      if (action === "copy-settlement") {
+        const settlement = Engine.calculateTripSettlement(state.currentTrip.members, state.currentTrip.expenses);
+        const text = Engine.buildSummaryText(state.currentTrip, settlement, state.currentTrip.settlementsPaid);
+        await copyTextToClipboard(text);
+        showToast("已複製結算通知文字，可直接貼上 LINE 群組！", "success");
+        return;
+      }
+
+      if (action === "export-csv") {
+        const settlement = Engine.calculateTripSettlement(state.currentTrip.members, state.currentTrip.expenses);
+        const csv = Engine.buildSettlementCsv(state.currentTrip, settlement, state.currentTrip.settlementsPaid);
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${state.currentTrip.tripName}_結算報表.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast("已匯出 CSV 結算報表", "success");
+        return;
+      }
+
+      if (action === "copy-invite-code") {
+        await copyTextToClipboard(btn.dataset.code);
+        showToast(`已複製邀請碼 ${btn.dataset.code}`, "success");
+        return;
+      }
+    } catch (err) {
+      showToast(err.message || "操作失敗，請稍後再試", "error");
+    }
+  });
+
+  // 監聽子項目模式開關與金額即時變動
+  document.addEventListener("change", (e) => {
+    if (e.target.id === "toggle-subitem" && state.draft) {
+      syncDraftInputsFromDom();
+      const checked = e.target.checked;
+      state.draft.isSubItemSplit = checked;
+      const allIds = state.currentTrip.members.map((m) => m.memberId);
+
+      if (checked && state.draft.subItems.length < 2) {
+        const total = Number(state.draft.totalAmount) || 0;
+        const firstAmt = total > 0 ? Math.round(total * 0.6) : "";
+        const secondAmt = total > 0 ? Engine.roundMoney(total - firstAmt) : "";
+        state.draft.subItems = [
+          { itemName: "食物零食", amount: firstAmt, participantIds: [...allIds] },
+          { itemName: "酒類飲品", amount: secondAmt, participantIds: allIds.slice(0, Math.max(1, Math.min(6, allIds.length))) }
+        ];
+      } else if (!checked) {
+        state.draft.subItems = [
+          { itemName: state.draft.title || "全員平分", amount: state.draft.totalAmount, participantIds: [...allIds] }
+        ];
+      }
+      render();
+    }
+  });
+
+  // 即時更新防呆提示列（在輸入金額時不重整整頁以保留游標，改為在 blur/input 更新防呆文字）
+  document.addEventListener("input", (e) => {
+    if (state.activeTab !== "editor" || !state.draft) return;
+    if (e.target.id === "exp-total" || e.target.dataset.field === "sub-amount") {
+      syncDraftInputsFromDom();
+      if (state.draft.isSubItemSplit) {
+        const bar = document.querySelector(".validation-bar");
+        if (bar) {
+          const totalNum = Number(state.draft.totalAmount) || 0;
+          const subSum = Engine.roundMoney(
+            state.draft.subItems.reduce((acc, s) => acc + (Number(s.amount) || 0), 0)
+          );
+          const diff = Engine.roundMoney(totalNum - subSum);
+          const allHavePeople = state.draft.subItems.every((s) => s.participantIds.length > 0);
+          const ok = totalNum > 0 && Math.abs(diff) <= 0.01 && allHavePeople;
+          bar.className = `validation-bar ${ok ? "ok" : "error"}`;
+          const span = bar.querySelector("span");
+          if (span) {
+            if (ok) span.textContent = `✓ 子項目總計 ${Engine.formatCurrency(subSum)}（已全額分配，誤差 0 元）`;
+            else if (!allHavePeople) span.textContent = "⚠ 有子項目尚未勾選任何分攤人員";
+            else if (diff > 0) span.textContent = `⚠ 尚有 ${Engine.formatCurrency(diff)} 未分配（目前小計 ${Engine.formatCurrency(subSum)}）`;
+            else span.textContent = `⚠ 子項目小計超出總金額 ${Engine.formatCurrency(Math.abs(diff))}`;
+          }
+        }
+      }
+    }
+  });
+
+  // 表單送出處理
+  document.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const formId = e.target.id;
+
+    try {
+      if (formId === "custom-login-form") {
+        const name = document.getElementById("login-name").value;
+        const email = document.getElementById("login-email").value;
+        state.user = await DataService.signInCustom(name, email);
+        await refreshTripsAndCurrent();
+        showToast(`歡迎加入，${state.user.displayName}！`, "success");
+        return;
+      }
+
+      if (formId === "create-trip-form") {
+        const tripName = document.getElementById("new-trip-name").value;
+        const dateRange = document.getElementById("new-trip-date").value;
+        const rawMembers = document.getElementById("new-trip-members").value;
+        const memberNames = rawMembers.split(/[,，、\n]+/);
+        const newTrip = await DataService.createTrip({
+          tripName,
+          dateRange,
+          memberNames,
+          creator: state.user
+        });
+        closeModal();
+        await refreshTripsAndCurrent(newTrip.tripId);
+        state.activeTab = "overview";
+        render();
+        showToast(`已建立行程！邀請碼：${newTrip.inviteCode}`, "success");
+        return;
+      }
+
+      if (formId === "join-trip-form") {
+        const code = document.getElementById("join-code-input").value;
+        const trip = await DataService.joinTripByCode(code, state.user);
+        closeModal();
+        await refreshTripsAndCurrent(trip.tripId);
+        state.activeTab = "overview";
+        render();
+        showToast(`已加入「${trip.tripName}」！`, "success");
+        return;
+      }
+
+      if (formId === "add-member-form") {
+        const name = document.getElementById("guest-member-name").value;
+        state.currentTrip = await DataService.addGuestMember(state.currentTrip.tripId, name);
+        closeModal();
+        render();
+        showToast(`已新增成員「${name}」`, "success");
+        return;
+      }
+
+      if (formId === "expense-editor-form") {
+        syncDraftInputsFromDom();
+        const payload = { ...state.draft };
+        payload.totalAmount = Number(payload.totalAmount);
+
+        if (!payload.isSubItemSplit) {
+          payload.subItems = [
+            {
+              itemName: payload.title.trim() || "全員平分",
+              amount: payload.totalAmount,
+              participantIds: [...payload.subItems[0].participantIds]
+            }
+          ];
+        } else {
+          payload.subItems = payload.subItems.map((s, idx) => ({
+            itemName: (s.itemName || "").trim() || `子項目 ${idx + 1}`,
+            amount: Number(s.amount),
+            participantIds: [...s.participantIds]
+          }));
+        }
+
+        state.currentTrip = await DataService.saveExpense(state.currentTrip.tripId, payload);
+        state.draft = null;
+        state.activeTab = "overview";
+        render();
+        showToast("已儲存花費並自動更新所有結算！", "success");
+        return;
+      }
+
+      if (formId === "ai-parse-form") {
+        const ta = document.getElementById("ai-receipt-input");
+        const submitBtn = document.getElementById("ai-submit-btn");
+        submitBtn.disabled = true;
+        submitBtn.textContent = "AI 解析分類中...";
+
+        const result = await AiService.parseReceiptText(ta.value, state.currentTrip.members);
+        if (!state.draft.title && ta.dataset.sampleTitle) {
+          state.draft.title = ta.dataset.sampleTitle;
+        }
+        if (ta.dataset.sampleCategory) {
+          state.draft.category = ta.dataset.sampleCategory;
+        }
+        state.draft.totalAmount = result.totalAmount;
+        state.draft.isSubItemSplit = result.isSubItemSplit;
+        state.draft.subItems = result.subItems.map((s) => ({
+          itemName: s.itemName,
+          amount: s.amount,
+          participantIds: [...s.participantIds]
+        }));
+        closeModal();
+        render();
+        showToast(result.summary, "success");
+        return;
+      }
+    } catch (err) {
+      const submitBtn = document.getElementById("ai-submit-btn");
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "開始 AI 智慧拆帳";
+      }
+      showToast(err.message || "發生錯誤，請檢查輸入欄位", "error");
+    }
+  });
+
+  // 應用程式初始化
+  async function init() {
+    state.user = await DataService.getCurrentUser();
+    if (state.user) {
+      state.trips = await DataService.listTripsForUser(state.user.uid);
+    }
+    render();
+  }
+
+  init();
+})(window);
