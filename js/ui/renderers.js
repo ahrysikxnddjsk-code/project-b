@@ -26,7 +26,7 @@
     return `<span class="avatar ${sizeClass}" style="background:${esc(color || "#0d9488")}">${esc(ch)}</span>`;
   }
 
-  function renderLoginView(demoAccounts) {
+  function renderLoginView(demoAccounts, isCloud) {
     return `
       <div class="login-page">
         <div class="login-card">
@@ -34,35 +34,49 @@
             <div class="login-logo">旅</div>
             <h1>旅帳通 SplitTrip</h1>
             <p>團體出遊智慧分帳與最佳化結算系統</p>
-            <div class="demo-badge">W13 前端驗證版 · 支援模擬登入與即時拆帳</div>
+            <div class="demo-badge">
+              ${isCloud
+                ? "☁ Firebase 雲端同步 ＋ Gemini AI 已連線"
+                : "W14 雙模式就緒 · 填入 Firebase 設定即啟用雲端同步"}
+            </div>
           </div>
 
-          <div class="quick-accounts-label">快速以示範成員身分登入（體驗不同視角）：</div>
-          <div class="quick-account-grid">
-            ${demoAccounts.map((acc) => `
-              <button type="button" class="quick-account-btn" data-action="demo-login" data-uid="${esc(acc.uid)}">
-                ${avatarHtml(acc.displayName, acc.avatarColor)}
-                <div>
-                  <span class="qa-name">${esc(acc.displayName)}</span>
-                  <span class="qa-role">${esc(acc.roleHint)}</span>
-                </div>
-              </button>
-            `).join("")}
-          </div>
-
-          <div class="divider-line">或自訂帳號模擬 Google 登入</div>
-
-          <form id="custom-login-form">
-            <div class="form-group">
-              <label class="form-label" for="login-name">顯示名稱</label>
-              <input id="login-name" class="form-input" type="text" placeholder="例如：阿傑、王小明" required />
+          ${isCloud ? `
+            <button type="button" class="google-btn" data-action="google-login">
+              <span style="font-size:18px;font-weight:800;color:#2563eb;">G</span>
+              <span>使用 Google 帳號登入（Firebase Auth）</span>
+            </button>
+            <p style="font-size:12.5px;color:var(--text-muted);text-align:center;margin:14px 0 0;">
+              未登入前不會讀取任何雲端資料。登入後可跨裝置同步 Cloud Firestore 行程與使用內建 Gemini AI。
+            </p>
+          ` : `
+            <div class="quick-accounts-label">快速以示範成員身分登入（體驗不同視角）：</div>
+            <div class="quick-account-grid">
+              ${demoAccounts.map((acc) => `
+                <button type="button" class="quick-account-btn" data-action="demo-login" data-uid="${esc(acc.uid)}">
+                  ${avatarHtml(acc.displayName, acc.avatarColor)}
+                  <div>
+                    <span class="qa-name">${esc(acc.displayName)}</span>
+                    <span class="qa-role">${esc(acc.roleHint)}</span>
+                  </div>
+                </button>
+              `).join("")}
             </div>
-            <div class="form-group">
-              <label class="form-label" for="login-email">Email（選填）</label>
-              <input id="login-email" class="form-input" type="email" placeholder="example@gmail.com" />
-            </div>
-            <button type="submit" class="btn btn-primary btn-block">登入並進入我的行程</button>
-          </form>
+
+            <div class="divider-line">或自訂帳號模擬 Google 登入</div>
+
+            <form id="custom-login-form">
+              <div class="form-group">
+                <label class="form-label" for="login-name">顯示名稱</label>
+                <input id="login-name" class="form-input" type="text" placeholder="例如：阿傑、王小明" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="login-email">Email（選填）</label>
+                <input id="login-email" class="form-input" type="email" placeholder="example@gmail.com" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-block">登入並進入我的行程</button>
+            </form>
+          `}
         </div>
       </div>
     `;
@@ -94,6 +108,7 @@
           ` : ""}
 
           <div class="header-actions">
+            <span class="mode-pill ${global.SplitTrip.BackendMode === 'firebase' ? 'cloud' : 'demo'}">${global.SplitTrip.BackendMode === 'firebase' ? '☁ Firestore' : '💾 本機示範'}</span>
             <button type="button" class="user-pill" data-action="open-account-menu" title="切換帳號或登出">
               ${avatarHtml(user.displayName, user.avatarColor, "avatar-sm")}
               <span>${esc(user.displayName)}</span>
@@ -116,7 +131,7 @@
 
         <div class="section-bar">
           <h2>我的行程帳本（${trips.length}）</h2>
-          <button type="button" class="btn btn-secondary btn-sm" data-action="reset-demo">↺ 重置示範資料</button>
+          ${global.SplitTrip.BackendMode === 'firebase' ? `<button type="button" class="btn btn-secondary btn-sm" data-action="create-cloud-sample">＋ 建立墾丁10人示範行程</button>` : `<button type="button" class="btn btn-secondary btn-sm" data-action="reset-demo">↺ 重置示範資料</button>`}
         </div>
 
         ${trips.length === 0 ? `
@@ -277,7 +292,7 @@
         </div>
 
         <button type="button" class="ai-trigger-btn" data-action="open-ai-modal">
-          ✨ AI 掃描收據 / 貼上明細自動拆帳（模擬 AI 服務）
+          ${global.SplitTrip.AiService && global.SplitTrip.AiService.isCloudAi ? "✨ Gemini AI 收據明細自動拆帳" : "✨ AI 收據明細自動拆帳（本地降級模式）"}
         </button>
 
         <form id="expense-editor-form">
@@ -577,7 +592,7 @@
       <main class="main-content">
         ${bodyHtml}
       </main>
-      ${activeTab !== "editor" ? `<button type="button" class="fab" data-action="start-new-expense" title="新增花費" aria-label="新增花費">＋</button>` : ""}
+      ${activeTab !== "editor" ? `<button type="button" class="fab-ai" data-action="open-ai-assistant" title="詢問 AI 分帳小幫手">✨ AI 分帳小幫手</button><button type="button" class="fab" data-action="start-new-expense" title="新增花費" aria-label="新增花費">＋</button>` : ""}
       <nav class="bottom-nav" aria-label="行動版底部導覽">
         <button type="button" class="bottom-nav-btn ${activeTab === "overview" ? "active" : ""}" data-action="switch-tab" data-tab="overview">
           <span class="nav-ico">🏠</span><span>總覽</span>

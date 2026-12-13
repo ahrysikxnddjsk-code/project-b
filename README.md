@@ -1,36 +1,33 @@
-# 旅帳通 SplitTrip — 團體出遊智慧分帳與最佳化結算系統（W13 前端開發版）
+# 旅帳通 SplitTrip — 團體出遊智慧分帳與最佳化結算系統（W14 雲端與 Gemini AI 整合版）
 
-專為多人團體出遊打造的響應式網頁應用（RWD Web App），支援「單筆消費子項目彈性拆帳（例：家樂福採買食物 10 人平分 ＋ 酒類 6 人分攤）」與「最少轉帳次數智慧結算演算法」。
+本專案為 Project B 完整版本，整合課程必備四項技術：**GitHub Pages**、**Firebase Authentication（Google 登入）**、**Cloud Firestore（雲端資料庫與安全規則）** 與 **Firebase AI Logic（內建 Gemini AI）**。
 
-## 專案目錄與分層架構
+## 專案目錄結構
 
 ```text
-├── index.html                      # 單頁式入口檔（位於根目錄，供 GitHub Pages 直接發布）
+├── index.html                       # 根目錄入口（GitHub Pages 發布點）
+├── firestore.rules                  # Cloud Firestore 安全規則（直接複製貼至 Firebase Console）
 ├── css/
-│   └── style.css                   # FinTech 風格與響應式設計（支援 375px 手機至 1280px+ 桌機）
+│   └── style.css                    # FinTech 風格與 375px~1280px+ RWD 樣式（含 AI 小幫手抽屜）
 └── js/
+    ├── config/
+    │   └── firebaseConfig.js        # Firebase Web App 公開設定檔（填入設定即自動切換雲端模式）
     ├── logic/
-    │   └── splitEngine.js          # 純邏輯層：子項目分攤計算、防呆檢核、貪婪最小化轉帳演算法
+    │   └── splitEngine.js           # 純商業邏輯層（零修改沿用 W13 拆帳與最小轉帳演算法）
     ├── services/
-    │   ├── mockDataService.js      # 資料存取層（W13 使用 localStorage 模擬，全 async 介面供 W14 替換 Firebase）
-    │   └── mockAiService.js        # AI 服務層（W13 模擬收據品項分類，W14 替換 Cloud Functions + AI API）
+    │   ├── firebaseBackend.js       # W14 正式雲端服務（Google Auth + Firestore + Firebase AI Logic）
+    │   ├── mockDataService.js       # 本機降級資料服務（未設定 Firebase 時自動啟用）
+    │   └── mockAiService.js         # 本機降級 AI 解析與問答服務
     ├── ui/
-    │   └── renderers.js            # 介面渲染層：大廳、總覽、彈性拆帳表單、結算、成員管理
-    └── app.js                      # 控制層：狀態管理與事件委派
+    │   └── renderers.js             # 畫面渲染層
+    └── app.js                       # 應用控制層
 ```
 
-## 快速部署至 GitHub Pages（取得 W13 作業網址）
+## 快速啟用 Firebase 雲端與 Gemini AI（約 5 分鐘）
 
-1. 在 GitHub 建立一個新的 **Public Repository**（例如命名為 `splittrip`）。
-2. 將本專案解壓縮後的全部檔案（確保 `index.html`、`css/`、`js/` 直接位於專案最上層）上傳或推送到 `main` 分支。
-3. 進入 Repository 的 **Settings → Pages**。
-4. 在 **Build and deployment → Source** 選擇 **Deploy from a branch**，Branch 選擇 **`main`**、資料夾選擇 **`/ (root)`**，點選 **Save**。
-5. 等待約 1～2 分鐘，頁面頂端會顯示公開網址：`https://<你的GitHub帳號>.github.io/splittrip/`，用手機與無痕視窗確認開啟正常即可繳交至 W13 作業表單。
-
-## 功能驗證清單（對應最終系統規格書）
-
-- **F1 模擬帳號登入**：支援快速切換 4 組預建角色（小明／小華／大衛／美玲）或自訂名稱登入。
-- **F2 行程群組管理**：內建「墾丁 10 人夏日出遊（邀請碼 `KT2026`）」示範行程，支援建立新行程、輸入邀請碼加入、新增暫代成員。
-- **F3 單筆消費子項目彈性拆帳**：支援家樂福 $4,800（食物 $3,000 / 10人 ＋ 酒類 $1,800 / 6人）複合拆帳與即時防呆檢核。
-- **F4 智慧結算與轉帳優化**：自動配對最多 N-1 筆轉帳、支援標記已還款、一鍵複製 LINE 通知與匯出 CSV 報表。
-- **F5 AI 收據明細解析（模擬）**：貼上購物明細文字即可自動分類食物與酒水並帶入拆帳表單。
+1. 前往 [Firebase Console](https://console.firebase.google.com/) 建立專案（或沿用現有專案），點選「新增應用程式 → 網頁（</>）」取得 `firebaseConfig`。
+2. 打開本專案 `js/config/firebaseConfig.js`，將您專案的 `apiKey`、`authDomain`、`projectId` 等欄位貼上覆蓋。
+3. **啟用 Google 登入**：Firebase Console → **Authentication → 登入方式** 啟用 **Google**；接著到 **Authentication → Settings → 已授權的網域**，新增 `ahrysikxnddjsk-code.github.io`。
+4. **啟用 Cloud Firestore 與安全規則**：Firebase Console → **Cloud Firestore → 建立資料庫**（標準版 / `asia-east1`）；完成後切至 **規則（Rules）**，將本專案的 `firestore.rules` 完整貼上並按下 **發布**。
+5. **啟用內建 Gemini AI**：Firebase Console → **AI Logic → 開始使用**，選擇 **Gemini Developer API** 完成啟用（透過 Firebase AI Logic 呼叫，無須於前端暴露 Gemini API Key）。
+6. 將所有檔案上傳至 GitHub `project-b` 儲存庫的 `main` 分支最上層，等待 GitHub Pages 自動重新建置即可於公開網址驗收。

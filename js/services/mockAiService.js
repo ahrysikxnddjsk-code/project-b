@@ -107,8 +107,56 @@
   }
 
   global.SplitTrip = global.SplitTrip || {};
+
+  async function askTripAssistant(question, trip, settlement, currentUser) {
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    const q = (question || "").trim();
+    const Engine = global.SplitTrip.Engine;
+    const nameOf = (id) => (trip.members.find((m) => m.memberId === id)?.name || "未知");
+
+    if (/(刪除|刪掉|清空|修改|竄改|移除|幫我記|直接扣款|轉帳出去)/.test(q)) {
+      return "為了保障團隊帳目安全，「AI 分帳小幫手」僅具備唯讀查詢與分析權限，無法幫您新增、修改或刪除任何花費紀錄。請您手動透過介面按鈕操作確認。";
+    }
+
+    const myMember = trip.members.find((m) => m.uid === currentUser.uid || m.name === currentUser.displayName);
+    const myBal = myMember ? settlement.memberBalances.find((b) => b.memberId === myMember.memberId) : null;
+
+    if (/(我|自己).*(付|收|多少|餘額|給誰)/.test(q) && myBal) {
+      const myOut = settlement.transfers.filter((t) => t.fromMemberId === myMember.memberId);
+      const myIn = settlement.transfers.filter((t) => t.toMemberId === myMember.memberId);
+      let detail = `【${myBal.name} 的個人帳務摘要】\n• 總墊付：${Engine.formatCurrency(myBal.paid)}\n• 總應攤：${Engine.formatCurrency(myBal.owed)}\n• 淨餘額：${myBal.net >= 0 ? "+" : ""}${Engine.formatCurrency(myBal.net)}\n`;
+      if (myOut.length > 0) {
+        detail += "\n您需要轉出：\n" + myOut.map((t) => `- 轉給 ${nameOf(t.toMemberId)}：${Engine.formatCurrency(t.amount)}`).join("\n");
+      }
+      if (myIn.length > 0) {
+        detail += "\n您將收到：\n" + myIn.map((t) => `- 來自 ${nameOf(t.fromMemberId)}：${Engine.formatCurrency(t.amount)}`).join("\n");
+      }
+      if (myOut.length === 0 && myIn.length === 0) detail += "\n目前帳目已完全結清！";
+      return detail;
+    }
+
+    if (/(家樂福|酒|子項目|拆帳)/.test(q)) {
+      const subExps = trip.expenses.filter((e) => e.isSubItemSplit);
+      if (subExps.length === 0) return "目前行程中尚未有「子項目彈性拆帳」的花費紀錄。";
+      return subExps.map((e) => {
+        const parts = e.subItems.map((s) => `  - ${s.itemName}：${Engine.formatCurrency(s.amount)}（${s.participantIds.length} 人平分，每人 ${Engine.formatCurrency(s.amount / s.participantIds.length)}）`).join("\n");
+        return `「${e.title}」共 ${Engine.formatCurrency(e.totalAmount)}（墊付人：${nameOf(e.payerId)}）：\n${parts}`;
+      }).join("\n\n");
+    }
+
+    if (/(最大|最多|最高|花最多|墊最多)/.test(q)) {
+      const topExp = [...trip.expenses].sort((a, b) => b.totalAmount - a.totalAmount)[0];
+      const topPayer = [...settlement.memberBalances].sort((a, b) => b.paid - a.paid)[0];
+      return `本行程目前總花費為 ${Engine.formatCurrency(settlement.totalTripAmount)}：\n• 單筆最高花費：${topExp ? `「${topExp.title}」${Engine.formatCurrency(topExp.totalAmount)}` : "尚無"}\n• 代墊金額最高成員：${topPayer ? `${topPayer.name}（共代墊 ${Engine.formatCurrency(topPayer.paid)}）` : "尚無"}`;
+    }
+
+    return `「${trip.tripName}」目前共有 ${trip.members.length} 位成員、${trip.expenses.length} 筆花費，總金額 ${Engine.formatCurrency(settlement.totalTripAmount)}。最佳化結算僅需 ${settlement.transfers.length} 筆轉帳（已減少 ${settlement.savedTransferCount} 筆冗餘轉帳）。您可以問我：「我要給誰多少錢？」、「家樂福怎麼拆帳？」或「誰墊最多錢？」。`;
+  }
+
   global.SplitTrip.AiService = {
+    isCloudAi: false,
     SAMPLE_RECEIPTS,
-    parseReceiptText
+    parseReceiptText,
+    askTripAssistant
   };
 })(window);

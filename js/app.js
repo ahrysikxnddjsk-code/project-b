@@ -3,7 +3,8 @@
  * 職責：管理前端狀態、綁定事件、呼叫 DataService / AiService / Engine 並觸發 Renderers 更新畫面。
  */
 (function (global) {
-  const { Engine, DataService, AiService, Renderers } = global.SplitTrip;
+  const getServices = () => global.SplitTrip;
+  const { Engine, Renderers } = global.SplitTrip;
   const appEl = document.getElementById("app");
   const modalRoot = document.getElementById("modal-root");
   const toastRoot = document.getElementById("toast-root");
@@ -15,7 +16,8 @@
     activeTab: "overview",       // overview | editor | settlement | members
     categoryFilter: "全部",
     settleSubTab: "transfers",   // transfers | balances
-    draft: null
+    draft: null,
+    chatHistory: []
   };
 
   function todayStr() {
@@ -101,7 +103,7 @@
 
   function render() {
     if (!state.user) {
-      appEl.innerHTML = Renderers.renderLoginView(DataService.getDemoAccounts());
+      appEl.innerHTML = Renderers.renderLoginView(getServices().DataService.getDemoAccounts(), global.SplitTrip.BackendMode === 'firebase');
       return;
     }
 
@@ -132,10 +134,10 @@
 
   async function refreshTripsAndCurrent(keepTripId = null) {
     if (!state.user) return;
-    state.trips = await DataService.listTripsForUser(state.user.uid);
+    state.trips = await getServices().DataService.listTripsForUser(state.user.uid);
     const targetId = keepTripId || (state.currentTrip && state.currentTrip.tripId);
     if (targetId) {
-      state.currentTrip = await DataService.getTrip(targetId);
+      state.currentTrip = await getServices().DataService.getTrip(targetId);
     }
     render();
   }
@@ -208,7 +210,7 @@
   }
 
   function showAccountMenuModal() {
-    const demos = DataService.getDemoAccounts();
+    const demos = getServices().DataService.getDemoAccounts();
     openModal(`
       <div class="modal-header">
         <h3>帳號與視角切換</h3>
@@ -221,8 +223,8 @@
           <div style="font-size:12.5px;color:var(--text-muted);">${Renderers.esc(state.user.email)}</div>
         </div>
       </div>
-      <div class="quick-accounts-label" style="margin-top:8px;">快速切換其他成員視角（驗證個人收支顯示）：</div>
-      <div class="quick-account-grid">
+      ${demos.length > 0 ? `<div class="quick-accounts-label" style="margin-top:8px;">快速切換其他成員視角（驗證個人收支顯示）：</div>
+      <div class="quick-account-grid">` : `<div style="display:none"><div>`}
         ${demos.map((acc) => `
           <button type="button" class="quick-account-btn" data-action="switch-demo-user" data-uid="${Renderers.esc(acc.uid)}">
             ${Renderers.avatarHtml(acc.displayName, acc.avatarColor, "avatar-sm")}
@@ -232,7 +234,7 @@
             </div>
           </button>
         `).join("")}
-      </div>
+      </div></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-danger-ghost" data-action="logout">登出帳號</button>
         <button type="button" class="btn btn-secondary" data-action="close-modal">關閉</button>
@@ -287,6 +289,43 @@
     `);
   }
 
+
+  function showAiAssistantModal() {
+    const isCloudAi = !!(getServices().AiService && getServices().AiService.isCloudAi);
+    if (state.chatHistory.length === 0) {
+      state.chatHistory.push({
+        role: "bot",
+        text: `嗨 ${state.user.displayName}！我是「旅帳通 AI 分帳小幫手」。我可以依據「${state.currentTrip.tripName}」的帳目回答問題，例如誰要給誰多少錢、家樂福怎麼拆帳等。`
+      });
+    }
+    const msgsHtml = state.chatHistory.map((m) => `
+      <div class="chat-msg ${m.role}">${Renderers.esc(m.text)}</div>
+    `).join("");
+
+    openModal(`
+      <div class="modal-header">
+        <h3>✨ AI 分帳小幫手 ${isCloudAi ? "(Gemini)" : "(本地降級)"}</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <div class="ai-disclaimer">
+        唯讀查詢保護：提問時會將本行程帳目摘要傳送至 ${isCloudAi ? "Google Gemini（透過 Firebase AI Logic）" : "本地分析引擎"}；小幫手不會自動新增、修改或刪除任何資料。
+      </div>
+      <div id="ai-chat-box" class="chat-box">${msgsHtml}</div>
+      <div class="chat-chips">
+        <button type="button" class="chat-chip" data-action="quick-ai-q" data-q="我要給誰多少錢，或會收到多少錢？">我要給誰多少錢？</button>
+        <button type="button" class="chat-chip" data-action="quick-ai-q" data-q="家樂福採買的子項目怎麼拆帳？">家樂福怎麼拆帳？</button>
+        <button type="button" class="chat-chip" data-action="quick-ai-q" data-q="目前誰墊最多錢？最大筆花費是哪一筆？">誰墊最多錢？</button>
+        <button type="button" class="chat-chip" data-action="quick-ai-q" data-q="幫我刪除所有花費">測試安全邊界：刪除花費</button>
+      </div>
+      <form id="ai-chat-form" style="display:flex;gap:8px;">
+        <input id="ai-chat-input" class="form-input" type="text" placeholder="詢問帳目問題，例如：我應付多少？" required />
+        <button type="submit" id="ai-chat-send" class="btn btn-primary">送出</button>
+      </form>
+    `);
+    const box = document.getElementById("ai-chat-box");
+    if (box) box.scrollTop = box.scrollHeight;
+  }
+
   function showAiReceiptModal() {
     openModal(`
       <div class="modal-header">
@@ -297,7 +336,7 @@
         貼上賣場收據或購物清單文字，AI 會自動區分「食物零食（全員）」與「酒類飲品（指定分攤）」，並直接填入子項目彈性拆帳表單。
       </p>
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
-        ${AiService.SAMPLE_RECEIPTS.map((s, idx) => `
+        ${getServices().AiService.SAMPLE_RECEIPTS.map((s, idx) => `
           <button type="button" class="btn btn-outline btn-sm" data-action="fill-ai-sample" data-sample-idx="${idx}">${Renderers.esc(s.label)}</button>
         `).join("")}
       </div>
@@ -356,9 +395,41 @@
         return;
       }
 
+      if (action === "google-login") {
+        state.user = await getServices().DataService.signInWithGoogle();
+        await refreshTripsAndCurrent();
+        showToast(`已透過 Google 登入：${state.user.displayName}`, "success");
+        return;
+      }
+
+      if (action === "create-cloud-sample") {
+        showToast("正在建立雲端示範行程...");
+        const trip = await getServices().DataService.createSampleTripForUser(state.user);
+        await refreshTripsAndCurrent(trip.tripId);
+        state.activeTab = "overview";
+        render();
+        showToast("已建立「墾丁 10 人夏日出遊」並同步至 Firestore！", "success");
+        return;
+      }
+
+      if (action === "open-ai-assistant") {
+        showAiAssistantModal();
+        return;
+      }
+
+      if (action === "quick-ai-q") {
+        const input = document.getElementById("ai-chat-input");
+        const form = document.getElementById("ai-chat-form");
+        if (input && form) {
+          input.value = btn.dataset.q;
+          form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+        }
+        return;
+      }
+
       if (action === "demo-login" || action === "switch-demo-user") {
         const uid = btn.dataset.uid;
-        state.user = await DataService.signInDemo(uid);
+        state.user = await getServices().DataService.signInDemo(uid);
         closeModal();
         await refreshTripsAndCurrent();
         showToast(`已登入為「${state.user.displayName}」`, "success");
@@ -366,7 +437,7 @@
       }
 
       if (action === "logout") {
-        await DataService.signOut();
+        await getServices().DataService.signOut();
         state.user = null;
         state.currentTrip = null;
         state.draft = null;
@@ -397,7 +468,7 @@
       }
 
       if (action === "reset-demo") {
-        await DataService.resetDemoData();
+        await getServices().DataService.resetDemoData();
         state.currentTrip = null;
         await refreshTripsAndCurrent();
         showToast("已還原預設示範行程資料", "success");
@@ -406,10 +477,11 @@
 
       if (action === "open-trip") {
         const tripId = btn.dataset.tripId;
-        state.currentTrip = await DataService.getTrip(tripId);
+        state.currentTrip = await getServices().DataService.getTrip(tripId);
         state.activeTab = "overview";
         state.categoryFilter = "全部";
         state.draft = null;
+        state.chatHistory = [];
         render();
         return;
       }
@@ -469,7 +541,7 @@
 
       if (action === "delete-expense") {
         const expId = btn.dataset.expenseId;
-        state.currentTrip = await DataService.deleteExpense(state.currentTrip.tripId, expId);
+        state.currentTrip = await getServices().DataService.deleteExpense(state.currentTrip.tripId, expId);
         state.draft = null;
         state.activeTab = "overview";
         closeModal();
@@ -546,7 +618,7 @@
       }
 
       if (action === "fill-ai-sample") {
-        const sample = AiService.SAMPLE_RECEIPTS[Number(btn.dataset.sampleIdx)];
+        const sample = getServices().AiService.SAMPLE_RECEIPTS[Number(btn.dataset.sampleIdx)];
         if (sample) {
           const ta = document.getElementById("ai-receipt-input");
           if (ta) ta.value = sample.text;
@@ -564,7 +636,7 @@
 
       if (action === "toggle-paid") {
         const key = btn.dataset.key;
-        state.currentTrip = await DataService.toggleSettlementPaid(state.currentTrip.tripId, key);
+        state.currentTrip = await getServices().DataService.toggleSettlementPaid(state.currentTrip.tripId, key);
         render();
         showToast("已更新還款狀態", "success");
         return;
@@ -666,7 +738,7 @@
       if (formId === "custom-login-form") {
         const name = document.getElementById("login-name").value;
         const email = document.getElementById("login-email").value;
-        state.user = await DataService.signInCustom(name, email);
+        state.user = await getServices().DataService.signInCustom(name, email);
         await refreshTripsAndCurrent();
         showToast(`歡迎加入，${state.user.displayName}！`, "success");
         return;
@@ -677,7 +749,7 @@
         const dateRange = document.getElementById("new-trip-date").value;
         const rawMembers = document.getElementById("new-trip-members").value;
         const memberNames = rawMembers.split(/[,，、\n]+/);
-        const newTrip = await DataService.createTrip({
+        const newTrip = await getServices().DataService.createTrip({
           tripName,
           dateRange,
           memberNames,
@@ -693,7 +765,7 @@
 
       if (formId === "join-trip-form") {
         const code = document.getElementById("join-code-input").value;
-        const trip = await DataService.joinTripByCode(code, state.user);
+        const trip = await getServices().DataService.joinTripByCode(code, state.user);
         closeModal();
         await refreshTripsAndCurrent(trip.tripId);
         state.activeTab = "overview";
@@ -704,7 +776,7 @@
 
       if (formId === "add-member-form") {
         const name = document.getElementById("guest-member-name").value;
-        state.currentTrip = await DataService.addGuestMember(state.currentTrip.tripId, name);
+        state.currentTrip = await getServices().DataService.addGuestMember(state.currentTrip.tripId, name);
         closeModal();
         render();
         showToast(`已新增成員「${name}」`, "success");
@@ -732,11 +804,31 @@
           }));
         }
 
-        state.currentTrip = await DataService.saveExpense(state.currentTrip.tripId, payload);
+        state.currentTrip = await getServices().DataService.saveExpense(state.currentTrip.tripId, payload);
         state.draft = null;
         state.activeTab = "overview";
         render();
         showToast("已儲存花費並自動更新所有結算！", "success");
+        return;
+      }
+
+      if (formId === "ai-chat-form") {
+        const input = document.getElementById("ai-chat-input");
+        const sendBtn = document.getElementById("ai-chat-send");
+        const q = input.value.trim();
+        if (!q) return;
+        state.chatHistory.push({ role: "user", text: q });
+        input.value = "";
+        showAiAssistantModal();
+        const sendBtn2 = document.getElementById("ai-chat-send");
+        if (sendBtn2) {
+          sendBtn2.disabled = true;
+          sendBtn2.textContent = "思考中...";
+        }
+        const settlement = Engine.calculateTripSettlement(state.currentTrip.members, state.currentTrip.expenses);
+        const answer = await getServices().AiService.askTripAssistant(q, state.currentTrip, settlement, state.user);
+        state.chatHistory.push({ role: "bot", text: answer });
+        showAiAssistantModal();
         return;
       }
 
@@ -746,7 +838,7 @@
         submitBtn.disabled = true;
         submitBtn.textContent = "AI 解析分類中...";
 
-        const result = await AiService.parseReceiptText(ta.value, state.currentTrip.members);
+        const result = await getServices().AiService.parseReceiptText(ta.value, state.currentTrip.members);
         if (!state.draft.title && ta.dataset.sampleTitle) {
           state.draft.title = ta.dataset.sampleTitle;
         }
@@ -775,11 +867,22 @@
     }
   });
 
-  // 應用程式初始化
+  // 應用程式初始化（等待 Firebase ES Module 完成掛載，失敗時自動維持本機示範模式）
   async function init() {
-    state.user = await DataService.getCurrentUser();
+    let waited = 0;
+    while (!global.SplitTrip.initFirebaseBackend && waited < 1500) {
+      await new Promise((r) => setTimeout(r, 50));
+      waited += 50;
+    }
+    if (global.SplitTrip.initFirebaseBackend) {
+      await global.SplitTrip.initFirebaseBackend();
+    } else {
+      global.SplitTrip.BackendMode = "demo";
+    }
+
+    state.user = await getServices().DataService.getCurrentUser();
     if (state.user) {
-      state.trips = await DataService.listTripsForUser(state.user.uid);
+      state.trips = await getServices().DataService.listTripsForUser(state.user.uid);
     }
     render();
   }
