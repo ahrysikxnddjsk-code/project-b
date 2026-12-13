@@ -1467,3 +1467,198 @@ button {
   border-radius: 8px;
   margin-bottom: 10px;
 }
+
+/* ---------- V2 新增：單帳號多角色視角切換與行程刪除樣式 ---------- */
+.role-switcher-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.role-switcher-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.role-switcher-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.role-select {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--primary);
+  background: var(--primary-tint);
+  color: var(--primary-dark);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.trip-card-head-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.trip-delete-btn {
+  padding: 4px 9px;
+  border-radius: var(--radius-full);
+  background: var(--negative-bg);
+  color: var(--negative);
+  font-size: 12px;
+  font-weight: 700;
+  transition: all 0.14s ease;
+}
+
+.trip-delete-btn:hover {
+  background: var(--negative);
+  color: #ffffff;
+}
+
+.member-row-card {
+  flex-wrap: wrap;
+}
+
+.member-row-card.active-role-card {
+  border-color: var(--primary);
+  background: linear-gradient(90deg, var(--primary-tint) 0%, #ffffff 42%);
+}
+
+.member-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mini-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  transition: all 0.14s ease;
+}
+
+.mini-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary-dark);
+  background: var(--primary-tint);
+}
+
+.mini-btn.active-view {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.mini-btn.danger {
+  border-color: #fecaca;
+  background: var(--negative-bg);
+  color: var(--negative);
+}
+
+.mini-btn.danger:hover {
+  background: var(--negative);
+  color: #ffffff;
+}
+
+.danger-zone {
+  margin-top: 24px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: #fff5f5;
+  border: 1.5px solid #fecaca;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.danger-zone h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--negative);
+}
+
+.danger-zone p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.btn-danger {
+  background: var(--negative);
+  color: #ffffff;
+  box-shadow: 0 4px 10px rgba(220, 38, 38, 0.22);
+}
+
+.btn-danger:hover {
+  filter: brightness(0.92);
+}
+
+.saved-roles-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.saved-role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  background: var(--primary-tint);
+  color: var(--primary-dark);
+  border: 1px solid var(--primary-light);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.saved-role-chip:hover {
+  background: var(--primary-light);
+}
+
+.inline-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.inline-label-row .form-label {
+  margin-bottom: 0;
+}
+
+.link-btn {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary-dark);
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--primary-tint);
+}
+
+.link-btn:hover {
+  background: var(--primary-light);
+}

@@ -103,7 +103,7 @@
               <button type="button" class="desktop-tab-btn ${activeTab === "overview" ? "active" : ""}" data-action="switch-tab" data-tab="overview">總覽</button>
               <button type="button" class="desktop-tab-btn ${activeTab === "editor" ? "active" : ""}" data-action="switch-tab" data-tab="editor">記帳</button>
               <button type="button" class="desktop-tab-btn ${activeTab === "settlement" ? "active" : ""}" data-action="switch-tab" data-tab="settlement">結算</button>
-              <button type="button" class="desktop-tab-btn ${activeTab === "members" ? "active" : ""}" data-action="switch-tab" data-tab="members">成員</button>
+              <button type="button" class="desktop-tab-btn ${activeTab === "members" ? "active" : ""}" data-action="switch-tab" data-tab="members">角色</button>
             </nav>
           ` : ""}
 
@@ -119,8 +119,9 @@
     `;
   }
 
-  function renderHubView(user, trips) {
+  function renderHubView(user, trips, savedRoles = []) {
     const Engine = global.SplitTrip.Engine;
+    const isCloud = global.SplitTrip.BackendMode === "firebase";
     return `
       ${renderHeader({ user, trip: null })}
       <main class="main-content">
@@ -129,26 +130,34 @@
           <button type="button" class="btn btn-outline" data-action="open-join-trip">🔑 輸入邀請碼加入</button>
         </div>
 
+        <div class="role-switcher-bar" style="margin-bottom:18px;">
+          <div class="role-switcher-left">
+            <span class="role-switcher-label">👤 單帳號多角色管理：不用所有人都下載程式，您可以直接在同一個帳號建立多位出遊角色（常用角色庫：${savedRoles.length} 位）</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-saved-roles">⚙️ 管理常用角色庫</button>
+        </div>
+
         <div class="section-bar">
           <h2>我的行程帳本（${trips.length}）</h2>
-          ${global.SplitTrip.BackendMode === 'firebase' ? `<button type="button" class="btn btn-secondary btn-sm" data-action="create-cloud-sample">＋ 建立墾丁10人示範行程</button>` : `<button type="button" class="btn btn-secondary btn-sm" data-action="reset-demo">↺ 重置示範資料</button>`}
+          ${isCloud ? `<button type="button" class="btn btn-secondary btn-sm" data-action="create-cloud-sample">＋ 建立墾丁10人示範行程</button>` : `<button type="button" class="btn btn-secondary btn-sm" data-action="reset-demo">↺ 重置示範資料</button>`}
         </div>
 
         ${trips.length === 0 ? `
           <div class="empty-state">
             <div class="empty-ico">🧳</div>
-            <p>目前尚未加入任何出遊行程，立即建立新行程或輸入朋友的 6 碼邀請碼吧！</p>
+            <p>目前尚未加入任何出遊行程，立即建立新行程並一次新增所有同行角色吧！</p>
           </div>
         ` : `
           <div class="trip-grid">
             ${trips.map((t) => {
               const settlement = Engine.calculateTripSettlement(t.members, t.expenses);
-              const myMember = t.members.find((m) => m.uid === user.uid || m.name === user.displayName);
+              const myMember = t.members.find((m) => m.uid === user.uid || m.name === user.displayName) || t.members[0];
               const myBal = myMember ? settlement.memberBalances.find((b) => b.memberId === myMember.memberId) : null;
+              const canDelete = !isCloud || !t.createdBy || t.createdBy === user.uid;
               let badgeHtml = `<span class="balance-badge settled">尚未分攤</span>`;
               if (myBal) {
-                if (myBal.net > 0.01) badgeHtml = `<span class="balance-badge positive">我應收 +${Engine.formatCurrency(myBal.net)}</span>`;
-                else if (myBal.net < -0.01) badgeHtml = `<span class="balance-badge negative">我應付 ${Engine.formatCurrency(Math.abs(myBal.net))}</span>`;
+                if (myBal.net > 0.01) badgeHtml = `<span class="balance-badge positive">${esc(myMember.name)}應收 +${Engine.formatCurrency(myBal.net)}</span>`;
+                else if (myBal.net < -0.01) badgeHtml = `<span class="balance-badge negative">${esc(myMember.name)}應付 ${Engine.formatCurrency(Math.abs(myBal.net))}</span>`;
                 else badgeHtml = `<span class="balance-badge settled">已結清 NT$ 0</span>`;
               }
               return `
@@ -156,9 +165,12 @@
                   <div class="trip-card-head">
                     <div>
                       <h3>${esc(t.tripName)}</h3>
-                      <div class="header-sub">${esc(t.dateRange)} · ${t.members.length} 人 · ${t.expenses.length} 筆花費</div>
+                      <div class="header-sub">${esc(t.dateRange)} · ${t.members.length} 位角色 · ${t.expenses.length} 筆花費</div>
                     </div>
-                    <span class="code-chip">${esc(t.inviteCode)}</span>
+                    <div class="trip-card-head-right">
+                      <span class="code-chip">${esc(t.inviteCode)}</span>
+                      ${canDelete ? `<button type="button" class="trip-delete-btn" data-action="confirm-delete-trip" data-trip-id="${esc(t.tripId)}" title="刪除此行程">🗑 刪除</button>` : ""}
+                    </div>
                   </div>
                   <div class="trip-card-stats">
                     <span>總花費 <strong>${Engine.formatCurrency(settlement.totalTripAmount)}</strong></span>
@@ -173,21 +185,38 @@
     `;
   }
 
-  function renderOverviewTab({ user, trip, settlement, categoryFilter }) {
+  function renderRoleSwitcherBar(trip, activeMember) {
+    return `
+      <div class="role-switcher-bar">
+        <div class="role-switcher-left">
+          <span class="role-switcher-label">🎭 目前檢視角色：</span>
+          <select id="active-role-select" class="role-select" aria-label="切換檢視角色">
+            ${trip.members.map((m) => `
+              <option value="${esc(m.memberId)}" ${activeMember && m.memberId === activeMember.memberId ? "selected" : ""}>${esc(m.name)}${m.uid ? "（已綁定）" : "（代管角色）"}</option>
+            `).join("")}
+          </select>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" data-action="open-add-member">＋ 新增角色</button>
+      </div>
+    `;
+  }
+
+  function renderOverviewTab({ user, trip, settlement, categoryFilter, activeMember }) {
     const Engine = global.SplitTrip.Engine;
-    const myMember = trip.members.find((m) => m.uid === user.uid || m.name === user.displayName);
+    const myMember = activeMember || trip.members.find((m) => m.uid === user.uid || m.name === user.displayName) || trip.members[0];
+    const roleLabel = myMember ? myMember.name : "我";
     const myBal = myMember
       ? settlement.memberBalances.find((b) => b.memberId === myMember.memberId)
       : { paid: 0, owed: 0, net: 0 };
 
     let netClass = "settled";
-    let netText = "我的帳目已平衡 NT$ 0";
+    let netText = `${esc(roleLabel)} 帳目已平衡 NT$ 0`;
     if (myBal.net > 0.01) {
       netClass = "positive";
-      netText = `我應收 +${Engine.formatCurrency(myBal.net)}`;
+      netText = `${esc(roleLabel)} 應收 +${Engine.formatCurrency(myBal.net)}`;
     } else if (myBal.net < -0.01) {
       netClass = "negative";
-      netText = `我應付 ${Engine.formatCurrency(Math.abs(myBal.net))}`;
+      netText = `${esc(roleLabel)} 應付 ${Engine.formatCurrency(Math.abs(myBal.net))}`;
     }
 
     const categories = ["全部", "採買", "住宿", "餐飲", "交通", "娛樂", "其他"];
@@ -201,6 +230,7 @@
     };
 
     return `
+      ${renderRoleSwitcherBar(trip, myMember)}
       <div class="dashboard-grid">
         <div>
           <section class="summary-hero">
@@ -213,9 +243,9 @@
               <button type="button" class="btn btn-primary btn-sm" data-action="switch-tab" data-tab="settlement">查看結算 →</button>
             </div>
             <div class="summary-meta-row">
-              <span>我墊付 <strong>${Engine.formatCurrency(myBal.paid)}</strong></span>
-              <span>我應攤 <strong>${Engine.formatCurrency(myBal.owed)}</strong></span>
-              <span>${trip.members.length} 人參與 · ${trip.expenses.length} 筆花費</span>
+              <span>${esc(roleLabel)} 墊付 <strong>${Engine.formatCurrency(myBal.paid)}</strong></span>
+              <span>${esc(roleLabel)} 應攤 <strong>${Engine.formatCurrency(myBal.owed)}</strong></span>
+              <span>${trip.members.length} 位角色 · ${trip.expenses.length} 筆花費</span>
             </div>
           </section>
         </div>
@@ -259,8 +289,8 @@
                     </div>
                     <div class="expense-right">
                       <div class="expense-amount">${Engine.formatCurrency(exp.totalAmount)}</div>
-                      <div class="expense-my-share ${myShare > 0 ? "text-muted" : "text-muted"}">
-                        ${myShare > 0 ? `我分攤 ${Engine.formatCurrency(myShare)}` : "未參與此筆"}
+                      <div class="expense-my-share text-muted">
+                        ${myShare > 0 ? `${esc(roleLabel)}分攤 ${Engine.formatCurrency(myShare)}` : `${esc(roleLabel)}未參與`}
                       </div>
                     </div>
                   </div>
@@ -307,7 +337,7 @@
               <input id="exp-total" class="form-input" type="number" min="1" step="any" value="${draft.totalAmount !== "" ? esc(draft.totalAmount) : ""}" placeholder="例如：4800" required />
             </div>
             <div class="form-group">
-              <label class="form-label" for="exp-payer">墊付人 *</label>
+              <div class="inline-label-row"><label class="form-label" for="exp-payer">墊付人（角色）*</label><button type="button" class="link-btn" data-action="open-add-member">＋ 新增角色</button></div>
               <select id="exp-payer" class="form-select">
                 ${trip.members.map((m) => `
                   <option value="${esc(m.memberId)}" ${draft.payerId === m.memberId ? "selected" : ""}>${esc(m.name)}</option>
@@ -432,15 +462,17 @@
     `;
   }
 
-  function renderSettlementTab({ user, trip, settlement, subTab }) {
+  function renderSettlementTab({ user, trip, settlement, subTab, activeMember }) {
     const Engine = global.SplitTrip.Engine;
     const paidMap = trip.settlementsPaid || {};
-    const myMember = trip.members.find((m) => m.uid === user.uid || m.name === user.displayName);
+    const myMember = activeMember || trip.members.find((m) => m.uid === user.uid || m.name === user.displayName) || trip.members[0];
+    const roleLabel = myMember ? myMember.name : "我";
     const memberById = (id) => trip.members.find((m) => m.memberId === id) || { name: "未知", avatarColor: "#64748b" };
 
     const completedCount = settlement.transfers.filter((t) => paidMap[t.key]).length;
 
     return `
+      ${renderRoleSwitcherBar(trip, myMember)}
       <section class="summary-hero">
         <div class="summary-hero-top">
           <div>
@@ -449,7 +481,7 @@
               共 ${settlement.transfers.length} 筆轉帳即可結清
             </div>
             <div class="balance-badge positive">
-              已為 ${trip.members.length} 人簡化 ${settlement.savedTransferCount} 筆冗餘轉帳 · 已完成 ${completedCount}/${settlement.transfers.length} 筆
+              已為 ${trip.members.length} 位角色簡化 ${settlement.savedTransferCount} 筆冗餘轉帳 · 已完成 ${completedCount}/${settlement.transfers.length} 筆
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -461,14 +493,14 @@
 
       <div class="segment-control">
         <button type="button" class="segment-btn ${subTab === "transfers" ? "active" : ""}" data-action="switch-settle-subtab" data-subtab="transfers">最佳化轉帳建議（${settlement.transfers.length}）</button>
-        <button type="button" class="segment-btn ${subTab === "balances" ? "active" : ""}" data-action="switch-settle-subtab" data-subtab="balances">個人收支明細表（${trip.members.length}人）</button>
+        <button type="button" class="segment-btn ${subTab === "balances" ? "active" : ""}" data-action="switch-settle-subtab" data-subtab="balances">各角色收支明細表（${trip.members.length}人）</button>
       </div>
 
       ${subTab === "transfers" ? `
         ${settlement.transfers.length === 0 ? `
           <div class="empty-state">
             <div class="empty-ico">🎉</div>
-            <p>太棒了！目前所有成員帳目完全平衡，無須任何轉帳。</p>
+            <p>太棒了！目前所有角色帳目完全平衡，無須任何轉帳。</p>
           </div>
         ` : settlement.transfers.map((t) => {
           const fromM = memberById(t.fromMemberId);
@@ -476,18 +508,18 @@
           const isPaid = !!paidMap[t.key];
           const isMeFrom = myMember && myMember.memberId === t.fromMemberId;
           const isMeTo = myMember && myMember.memberId === t.toMemberId;
-          const roleNote = isMeFrom ? "我需轉出" : (isMeTo ? "我將收到" : "");
+          const roleNote = isMeFrom ? `${esc(roleLabel)}需轉出` : (isMeTo ? `${esc(roleLabel)}將收到` : "");
           return `
             <div class="transfer-card ${isMeFrom || isMeTo ? "highlight-me" : ""} ${isPaid ? "paid" : ""}">
               <div class="transfer-flow">
                 <div class="transfer-person">
                   ${avatarHtml(fromM.name, fromM.avatarColor)}
-                  <span>${esc(fromM.name)}${isMeFrom ? "(我)" : ""}</span>
+                  <span>${esc(fromM.name)}${isMeFrom ? "★" : ""}</span>
                 </div>
                 <div class="transfer-arrow">➔</div>
                 <div class="transfer-person">
                   ${avatarHtml(toM.name, toM.avatarColor)}
-                  <span>${esc(toM.name)}${isMeTo ? "(我)" : ""}</span>
+                  <span>${esc(toM.name)}${isMeTo ? "★" : ""}</span>
                 </div>
                 ${roleNote ? `<span class="split-tag subitem">${roleNote}</span>` : ""}
               </div>
@@ -505,7 +537,7 @@
           <table class="balance-table">
             <thead>
               <tr>
-                <th>成員</th>
+                <th>角色</th>
                 <th>總墊付</th>
                 <th>總應攤</th>
                 <th>淨餘額（+應收 / -應付）</th>
@@ -521,7 +553,7 @@
                     <td>
                       <div style="display:inline-flex;align-items:center;gap:8px;">
                         ${avatarHtml(b.name, b.avatarColor, "avatar-sm")}
-                        <span>${esc(b.name)}${isMe ? " (我)" : ""}</span>
+                        <span>${esc(b.name)}${isMe ? " ★" : ""}</span>
                       </div>
                     </td>
                     <td>${Engine.formatCurrency(b.paid)}</td>
@@ -540,51 +572,84 @@
     `;
   }
 
-  function renderMembersTab({ user, trip }) {
+  function renderMembersTab({ user, trip, activeMember }) {
+    const isCloud = global.SplitTrip.BackendMode === "firebase";
+    const canDelete = !isCloud || !trip.createdBy || trip.createdBy === user.uid;
+
     return `
-      <div class="invite-box">
+      <div class="section-bar" style="margin-top:0;">
         <div>
-          <div style="font-size:13px;opacity:0.9;">行程 6 碼邀請碼（分享給朋友登入加入）</div>
+          <h2 style="margin:0;">行程角色與成員管理（${trip.members.length} 位）</h2>
+          <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">
+            一個帳號就能幫整團建立多個角色，同行朋友完全不用下載或登入程式；也可隨時切換任何角色檢視個人收支。
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" data-action="open-add-member">＋ 新增多個角色</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="save-trip-roles">💾 存為常用角色庫</button>
+        </div>
+      </div>
+
+      <div class="member-list">
+        ${trip.members.map((m) => {
+          const isViewing = activeMember && m.memberId === activeMember.memberId;
+          const isMeAccount = m.uid && m.uid === user.uid;
+          return `
+            <div class="member-row-card ${isViewing ? "active-role-card" : ""}">
+              <div style="display:flex;align-items:center;gap:10px;">
+                ${avatarHtml(m.name, m.avatarColor)}
+                <div>
+                  <div style="font-weight:700;font-size:15px;">
+                    ${esc(m.name)}
+                    ${isViewing ? `<span class="split-tag subitem" style="margin-left:4px;">目前檢視中</span>` : ""}
+                  </div>
+                  <div style="font-size:12px;color:var(--text-muted);">
+                    ${isMeAccount ? "已綁定您的登入帳號" : (m.uid ? "已綁定其他朋友帳號" : "本帳號代管角色（對方免登入即可分帳）")}
+                  </div>
+                </div>
+              </div>
+              <div class="member-actions">
+                <button type="button" class="mini-btn ${isViewing ? "active-view" : ""}" data-action="switch-active-role" data-member-id="${esc(m.memberId)}">
+                  ${isViewing ? "✓ 檢視中" : "👁 切換視角"}
+                </button>
+                <button type="button" class="mini-btn" data-action="open-rename-member" data-member-id="${esc(m.memberId)}" data-member-name="${esc(m.name)}">✏️ 改名</button>
+                ${trip.members.length > 1 ? `<button type="button" class="mini-btn danger" data-action="remove-member" data-member-id="${esc(m.memberId)}" data-member-name="${esc(m.name)}">🗑 移除</button>` : ""}
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <div class="invite-box" style="margin-top:20px;">
+        <div>
+          <div style="font-size:13px;opacity:0.9;">選用功能｜若朋友也想一起登入共編，可分享 6 碼邀請碼：</div>
           <div class="invite-code-big">${esc(trip.inviteCode)}</div>
         </div>
         <button type="button" class="btn btn-secondary" data-action="copy-invite-code" data-code="${esc(trip.inviteCode)}">📋 複製邀請碼</button>
       </div>
 
-      <div class="section-bar">
-        <h2>同行成員名單（${trip.members.length} 人）</h2>
-        <button type="button" class="btn btn-primary btn-sm" data-action="open-add-member">＋ 新增暫代成員</button>
-      </div>
-
-      <div class="member-list">
-        ${trip.members.map((m) => {
-          const isMe = m.uid && m.uid === user.uid;
-          return `
-            <div class="member-row-card">
-              <div style="display:flex;align-items:center;gap:10px;">
-                ${avatarHtml(m.name, m.avatarColor)}
-                <div>
-                  <div style="font-weight:700;font-size:15px;">${esc(m.name)}${isMe ? " (目前登入)" : ""}</div>
-                  <div style="font-size:12px;color:var(--text-muted);">${m.uid ? "已綁定帳號，可同步檢視帳本" : "暫代成員（待本人輸入邀請碼綁定）"}</div>
-                </div>
-              </div>
-              <span class="status-pill ${m.uid ? "bound" : "guest"}">${m.uid ? "已登入綁定" : "暫代成員"}</span>
-            </div>
-          `;
-        }).join("")}
-      </div>
+      ${canDelete ? `
+        <div class="danger-zone">
+          <div>
+            <h3>刪除行程帳本</h3>
+            <p>刪除「${esc(trip.tripName)}」後，該行程內的所有花費明細（${trip.expenses.length} 筆）與結算紀錄將永久移除且無法復原。</p>
+          </div>
+          <button type="button" class="btn btn-danger btn-sm" data-action="confirm-delete-trip" data-trip-id="${esc(trip.tripId)}">🗑 刪除此行程</button>
+        </div>
+      ` : ""}
     `;
   }
 
-  function renderTripShell({ user, trip, activeTab, settlement, categoryFilter, draft, settleSubTab }) {
+  function renderTripShell({ user, trip, activeTab, settlement, categoryFilter, draft, settleSubTab, activeMember }) {
     let bodyHtml = "";
     if (activeTab === "overview") {
-      bodyHtml = renderOverviewTab({ user, trip, settlement, categoryFilter });
+      bodyHtml = renderOverviewTab({ user, trip, settlement, categoryFilter, activeMember });
     } else if (activeTab === "editor") {
       bodyHtml = renderEditorTab({ trip, draft });
     } else if (activeTab === "settlement") {
-      bodyHtml = renderSettlementTab({ user, trip, settlement, subTab: settleSubTab });
+      bodyHtml = renderSettlementTab({ user, trip, settlement, subTab: settleSubTab, activeMember });
     } else if (activeTab === "members") {
-      bodyHtml = renderMembersTab({ user, trip });
+      bodyHtml = renderMembersTab({ user, trip, activeMember });
     }
 
     return `
@@ -604,7 +669,7 @@
           <span class="nav-ico">💳</span><span>結算</span>
         </button>
         <button type="button" class="bottom-nav-btn ${activeTab === "members" ? "active" : ""}" data-action="switch-tab" data-tab="members">
-          <span class="nav-ico">👥</span><span>成員</span>
+          <span class="nav-ico">👥</span><span>角色</span>
         </button>
       </nav>
     `;

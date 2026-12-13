@@ -218,6 +218,7 @@ async function initFirebaseBackend() {
           memberId: genId("m"),
           name,
           uid: idx === 0 ? creator.uid : null,
+          managedBy: creator.uid,
           avatarColor: idx === 0 ? creator.avatarColor : pickColor(idx)
         }));
 
@@ -357,24 +358,111 @@ async function initFirebaseBackend() {
         return await this.getTrip(tripDoc.id);
       },
 
-      async addGuestMember(tripId, memberName) {
-        const clean = (memberName || "").trim();
-        if (!clean) throw new Error("請輸入成員名稱");
+      async addMembersBatch(tripId, memberNames) {
+        const cleaned = (memberNames || [])
+          .map((n) => String(n || "").trim())
+          .filter(Boolean);
+        if (cleaned.length === 0) throw new Error("請輸入至少一個角色名稱");
+
         const ref = doc(db, "trips", tripId);
         const snap = await getDoc(ref);
         if (!snap.exists()) throw new Error("找不到行程");
+
         const members = [...(snap.data().members || [])];
-        if (members.some((m) => m.name === clean)) {
-          throw new Error(`成員「${clean}」已存在於行程中`);
-        }
-        members.push({
-          memberId: genId("m"),
-          name: clean,
-          uid: null,
-          avatarColor: pickColor(members.length)
+        const existingNames = new Set(members.map((m) => m.name));
+        const added = [];
+
+        cleaned.forEach((name) => {
+          if (!existingNames.has(name)) {
+            existingNames.add(name);
+            const item = {
+              memberId: genId("m"),
+              name,
+              uid: null,
+              managedBy: auth.currentUser ? auth.currentUser.uid : null,
+              avatarColor: pickColor(members.length)
+            };
+            members.push(item);
+            added.push(item);
+          }
         });
+
+        if (added.length === 0) {
+          throw new Error("輸入的角色名稱皆已存在於此行程中");
+        }
+
+        await updateDoc(ref, { members, updatedAt: serverTimestamp() });
+        return { trip: await this.getTrip(tripId), added };
+      },
+
+      async addGuestMember(tripId, memberName) {
+        const res = await this.addMembersBatch(tripId, [memberName]);
+        return res.trip;
+      },
+
+      async renameMember(tripId, memberId, newName) {
+        const clean = String(newName || "").trim();
+        if (!clean) throw new Error("請輸入新的角色名稱");
+        const ref = doc(db, "trips", tripId);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) throw new Error("找不到行程");
+
+        const members = [...(snap.data().members || [])];
+        const target = members.find((m) => m.memberId === memberId);
+        if (!target) throw new Error("找不到指定角色");
+        if (members.some((m) => m.memberId !== memberId && m.name === clean)) {
+          throw new Error(`角色名稱「${clean}」已重複`);
+        }
+        target.name = clean;
         await updateDoc(ref, { members, updatedAt: serverTimestamp() });
         return await this.getTrip(tripId);
+      },
+
+      async removeMember(tripId, memberId) {
+        const trip = await this.getTrip(tripId);
+        if (!trip) throw new Error("找不到行程");
+        if (trip.members.length <= 1) {
+          throw new Error("行程至少需要保留 1 位角色");
+        }
+        const target = trip.members.find((m) => m.memberId === memberId);
+        if (!target) throw new Error("找不到指定角色");
+
+        const usedExpense = (trip.expenses || []).find(
+          (e) =>
+            e.payerId === memberId ||
+            (e.subItems || []).some((s) => (s.participantIds || []).includes(memberId))
+        );
+        if (usedExpense) {
+          throw new Error(`角色「${target.name}」已參與「${usedExpense.title}」花費，請先編輯或刪除相關花費後再移除`);
+        }
+
+        const nextMembers = trip.members.filter((m) => m.memberId !== memberId);
+        await updateDoc(doc(db, "trips", tripId), {
+          members: nextMembers,
+          updatedAt: serverTimestamp()
+        });
+        return await this.getTrip(tripId);
+      },
+
+      async deleteTrip(tripId) {
+        const ref = doc(db, "trips", tripId);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) throw new Error("找不到要刪除的行程");
+        const data = snap.data();
+        if (auth.currentUser && data.createdBy && data.createdBy !== auth.currentUser.uid) {
+          throw new Error("只有行程建立者可以刪除此行程");
+        }
+
+        const [expSnap, settleSnap] = await Promise.all([
+          getDocs(collection(db, "trips", tripId, "expenses")),
+          getDocs(collection(db, "trips", tripId, "settlements"))
+        ]);
+
+        await Promise.all([
+          ...expSnap.docs.map((d) => deleteDoc(d.ref)),
+          ...settleSnap.docs.map((d) => deleteDoc(d.ref))
+        ]);
+        await deleteDoc(ref);
       },
 
       async saveExpense(tripId, expenseData) {

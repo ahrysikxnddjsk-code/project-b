@@ -17,8 +17,47 @@
     categoryFilter: "全部",
     settleSubTab: "transfers",   // transfers | balances
     draft: null,
-    chatHistory: []
+    chatHistory: [],
+    activeMemberId: null
   };
+
+
+  function getSavedRolesKey() {
+    const uid = state.user ? state.user.uid : "guest";
+    return `splittrip_saved_roles_v1_${uid}`;
+  }
+
+  function loadSavedRoles() {
+    try {
+      const raw = localStorage.getItem(getSavedRolesKey());
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveRolesList(names) {
+    const unique = Array.from(new Set((names || []).map((n) => String(n || "").trim()).filter(Boolean)));
+    try {
+      localStorage.setItem(getSavedRolesKey(), JSON.stringify(unique));
+    } catch (_) {}
+    return unique;
+  }
+
+  function getActiveMember(trip) {
+    if (!trip || !trip.members || trip.members.length === 0) return null;
+    if (state.activeMemberId) {
+      const found = trip.members.find((m) => m.memberId === state.activeMemberId);
+      if (found) return found;
+    }
+    const mine = state.user
+      ? trip.members.find((m) => m.uid === state.user.uid || m.name === state.user.displayName)
+      : null;
+    const chosen = mine || trip.members[0];
+    state.activeMemberId = chosen ? chosen.memberId : null;
+    return chosen;
+  }
 
   function todayStr() {
     const d = new Date();
@@ -67,8 +106,8 @@
 
   function createFreshDraft(trip, existingExpense = null) {
     const allIds = trip.members.map((m) => m.memberId);
-    const myMember = trip.members.find((m) => m.uid === state.user.uid || m.name === state.user.displayName);
-    const defaultPayerId = myMember ? myMember.memberId : (trip.members[0]?.memberId || "");
+    const activeM = getActiveMember(trip);
+    const defaultPayerId = activeM ? activeM.memberId : (trip.members[0]?.memberId || "");
 
     if (existingExpense) {
       return {
@@ -108,7 +147,7 @@
     }
 
     if (!state.currentTrip) {
-      appEl.innerHTML = Renderers.renderHubView(state.user, state.trips);
+      appEl.innerHTML = Renderers.renderHubView(state.user, state.trips, loadSavedRoles());
       return;
     }
 
@@ -121,6 +160,7 @@
       state.currentTrip.expenses
     );
 
+    const activeMember = getActiveMember(state.currentTrip);
     appEl.innerHTML = Renderers.renderTripShell({
       user: state.user,
       trip: state.currentTrip,
@@ -128,7 +168,8 @@
       settlement,
       categoryFilter: state.categoryFilter,
       draft: state.draft,
-      settleSubTab: state.settleSubTab
+      settleSubTab: state.settleSubTab,
+      activeMember
     });
   }
 
@@ -144,6 +185,7 @@
 
   // ---------- 彈窗介面 ----------
   function showCreateTripModal() {
+    const savedRoles = loadSavedRoles();
     openModal(`
       <div class="modal-header">
         <h3>建立新行程帳本</h3>
@@ -159,12 +201,24 @@
           <input id="new-trip-date" class="form-input" type="text" placeholder="例如：2026/09/10 - 09/11" />
         </div>
         <div class="form-group">
-          <label class="form-label" for="new-trip-members">同行成員姓名（以逗號或換行分隔，系統會自動加入您）</label>
-          <textarea id="new-trip-members" class="form-textarea" placeholder="小華, 阿傑, 美玲, 大衛"></textarea>
+          <div class="inline-label-row">
+            <label class="form-label" for="new-trip-members">建立同行角色（逗號或換行分隔，朋友免下載程式）</label>
+            ${savedRoles.length > 0 ? `<button type="button" class="link-btn" data-action="fill-saved-roles-create">一鍵帶入常用角色(${savedRoles.length})</button>` : ""}
+          </div>
+          <textarea id="new-trip-members" class="form-textarea" placeholder="小華, 阿傑, 美玲, 大衛&#10;（系統會自動包含您自己，建立後也能隨時增減角色）"></textarea>
+          ${savedRoles.length > 0 ? `
+            <div class="saved-roles-bar">
+              ${savedRoles.map((r) => `<button type="button" class="saved-role-chip" data-action="append-role-to-create" data-role-name="${Renderers.esc(r)}">＋ ${Renderers.esc(r)}</button>`).join("")}
+            </div>
+          ` : ""}
         </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary);cursor:pointer;">
+          <input type="checkbox" id="save-roles-checkbox" checked />
+          <span>將上述角色同步存進我的「常用角色庫」，下次開團免重打</span>
+        </label>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
-          <button type="submit" class="btn btn-primary">建立並取得邀請碼</button>
+          <button type="submit" class="btn btn-primary">建立行程</button>
         </div>
       </form>
     `);
@@ -190,22 +244,98 @@
   }
 
   function showAddMemberModal() {
+    const savedRoles = loadSavedRoles();
+    const existingNames = new Set((state.currentTrip?.members || []).map((m) => m.name));
+    const availableSaved = savedRoles.filter((r) => !existingNames.has(r));
+
     openModal(`
       <div class="modal-header">
-        <h3>新增行程暫代成員</h3>
+        <h3>新增行程角色（可一次建多位）</h3>
         <button type="button" class="icon-btn" data-action="close-modal">✕</button>
       </div>
       <form id="add-member-form">
         <div class="form-group">
-          <label class="form-label" for="guest-member-name">成員名稱 *</label>
-          <input id="guest-member-name" class="form-input" type="text" placeholder="例如：小琪" required />
+          <label class="form-label" for="guest-member-names">角色名稱（用逗號、頓號或換行分隔，一次可建多位）*</label>
+          <textarea id="guest-member-names" class="form-textarea" placeholder="例如：&#10;小琪、阿明、怡君&#10;或每行輸入一個名字" required></textarea>
+          ${availableSaved.length > 0 ? `
+            <div style="font-size:12px;color:var(--text-muted);margin-top:8px;">從常用角色庫快速點選加入：</div>
+            <div class="saved-roles-bar">
+              ${availableSaved.map((r) => `<button type="button" class="saved-role-chip" data-action="append-role-to-add" data-role-name="${Renderers.esc(r)}">＋ ${Renderers.esc(r)}</button>`).join("")}
+            </div>
+          ` : ""}
         </div>
-        <p style="font-size:12.5px;color:var(--text-muted);margin:0;">可先新增成員以便分帳，待對方登入並輸入邀請碼後即會自動綁定同名成員。</p>
+        <p style="font-size:12.5px;color:var(--text-muted);margin:0;">
+          建立的角色由您的帳號統一管理，朋友不需要下載程式或登入就能一起拆帳與結算！
+        </p>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
-          <button type="submit" class="btn btn-primary">新增成員</button>
+          <button type="submit" class="btn btn-primary">確認新增角色</button>
         </div>
       </form>
+    `);
+  }
+
+  function showRenameMemberModal(memberId, currentName) {
+    openModal(`
+      <div class="modal-header">
+        <h3>修改角色名稱</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <form id="rename-member-form" data-member-id="${Renderers.esc(memberId)}">
+        <div class="form-group">
+          <label class="form-label" for="rename-member-input">新的角色名稱 *</label>
+          <input id="rename-member-input" class="form-input" type="text" value="${Renderers.esc(currentName)}" required />
+        </div>
+        <p style="font-size:12.5px;color:var(--text-muted);margin:0;">修改後，此角色在所有既有花費與結算明細上的名稱會自動同步更新。</p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+          <button type="submit" class="btn btn-primary">儲存新名稱</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function showSavedRolesModal() {
+    const roles = loadSavedRoles();
+    openModal(`
+      <div class="modal-header">
+        <h3>👤 我的常用角色庫（單帳號跨行程複用）</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <p style="font-size:13px;color:var(--text-secondary);margin-top:0;">
+        事先存好常一起出遊的朋友角色名稱，以後建立新行程時只要按一下就能全部帶入，不用所有人下載程式！
+      </p>
+      <form id="saved-roles-form">
+        <div class="form-group">
+          <label class="form-label" for="saved-roles-textarea">常用角色名單（以逗號、頓號或換行分隔）</label>
+          <textarea id="saved-roles-textarea" class="form-textarea" placeholder="小華, 阿傑, 美玲, 大衛, 婷婷">${Renderers.esc(roles.join("、"))}</textarea>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" data-action="close-modal">取消</button>
+          <button type="submit" class="btn btn-primary">儲存常用角色庫</button>
+        </div>
+      </form>
+    `);
+  }
+
+  function showConfirmDeleteTripModal(tripId) {
+    const trip = (state.currentTrip && state.currentTrip.tripId === tripId)
+      ? state.currentTrip
+      : state.trips.find((t) => t.tripId === tripId);
+    if (!trip) return;
+    openModal(`
+      <div class="modal-header">
+        <h3 style="color:var(--negative);">⚠️ 確認刪除行程</h3>
+        <button type="button" class="icon-btn" data-action="close-modal">✕</button>
+      </div>
+      <p style="font-size:14px;line-height:1.6;margin-top:0;">
+        確定要永久刪除行程<strong>「${Renderers.esc(trip.tripName)}」</strong>嗎？<br/>
+        這將會一併移除裡面的 <strong>${trip.expenses.length} 筆花費明細</strong> 與結算紀錄，刪除後無法復原。
+      </p>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-action="close-modal">先不要</button>
+        <button type="button" class="btn btn-danger" data-action="execute-delete-trip" data-trip-id="${Renderers.esc(trip.tripId)}">確定永久刪除</button>
+      </div>
     `);
   }
 
@@ -295,7 +425,7 @@
     if (state.chatHistory.length === 0) {
       state.chatHistory.push({
         role: "bot",
-        text: `嗨 ${state.user.displayName}！我是「旅帳通 AI 分帳小幫手」。我可以依據「${state.currentTrip.tripName}」的帳目回答問題，例如誰要給誰多少錢、家樂福怎麼拆帳等。`
+        text: `嗨 ${getActiveMember(state.currentTrip)?.name || state.user.displayName}！我是「旅帳通 AI 分帳小幫手」。我可以依據「${state.currentTrip.tripName}」的帳目回答問題，例如誰要給誰多少錢、家樂福怎麼拆帳等。`
       });
     }
     const msgsHtml = state.chatHistory.map((m) => `
@@ -441,6 +571,7 @@
         state.user = null;
         state.currentTrip = null;
         state.draft = null;
+        state.activeMemberId = null;
         closeModal();
         render();
         showToast("已登出帳號");
@@ -462,7 +593,94 @@
         return;
       }
 
+      if (action === "confirm-delete-trip") {
+        e.stopPropagation();
+        showConfirmDeleteTripModal(btn.dataset.tripId);
+        return;
+      }
+
+      if (action === "execute-delete-trip") {
+        const tripId = btn.dataset.tripId;
+        btn.disabled = true;
+        btn.textContent = "刪除中...";
+        await getServices().DataService.deleteTrip(tripId);
+        if (state.currentTrip && state.currentTrip.tripId === tripId) {
+          state.currentTrip = null;
+          state.draft = null;
+          state.activeMemberId = null;
+        }
+        closeModal();
+        await refreshTripsAndCurrent();
+        showToast("已永久刪除行程帳本", "success");
+        return;
+      }
+
+      if (action === "open-saved-roles") {
+        showSavedRolesModal();
+        return;
+      }
+
+      if (action === "save-trip-roles") {
+        if (state.currentTrip) {
+          const merged = saveRolesList([
+            ...loadSavedRoles(),
+            ...state.currentTrip.members.map((m) => m.name)
+          ]);
+          showToast(`已將本行程角色存入常用角色庫（共 ${merged.length} 位）`, "success");
+        }
+        return;
+      }
+
+      if (action === "fill-saved-roles-create") {
+        const ta = document.getElementById("new-trip-members");
+        if (ta) {
+          const roles = loadSavedRoles().filter((r) => r !== state.user?.displayName);
+          ta.value = roles.join("、");
+        }
+        return;
+      }
+
+      if (action === "append-role-to-create" || action === "append-role-to-add") {
+        const taId = action === "append-role-to-create" ? "new-trip-members" : "guest-member-names";
+        const ta = document.getElementById(taId);
+        const rName = btn.dataset.roleName;
+        if (ta && rName) {
+          const existing = ta.value.split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
+          if (!existing.includes(rName)) {
+            existing.push(rName);
+            ta.value = existing.join("、");
+          }
+        }
+        return;
+      }
+
+      if (action === "switch-active-role") {
+        state.activeMemberId = btn.dataset.memberId;
+        state.chatHistory = [];
+        const m = getActiveMember(state.currentTrip);
+        render();
+        showToast(`已切換為「${m ? m.name : ""}」視角`, "success");
+        return;
+      }
+
+      if (action === "open-rename-member") {
+        showRenameMemberModal(btn.dataset.memberId, btn.dataset.memberName);
+        return;
+      }
+
+      if (action === "remove-member") {
+        const mid = btn.dataset.memberId;
+        const mname = btn.dataset.memberName;
+        if (!window.confirm(`確定要移除角色「${mname}」嗎？`)) return;
+        state.currentTrip = await getServices().DataService.removeMember(state.currentTrip.tripId, mid);
+        if (state.activeMemberId === mid) state.activeMemberId = null;
+        render();
+        showToast(`已移除角色「${mname}」`, "success");
+        return;
+      }
+
       if (action === "open-add-member") {
+        syncDraftInputsFromDom();
         showAddMemberModal();
         return;
       }
@@ -482,6 +700,7 @@
         state.categoryFilter = "全部";
         state.draft = null;
         state.chatHistory = [];
+        state.activeMemberId = null;
         render();
         return;
       }
@@ -489,6 +708,7 @@
       if (action === "go-hub") {
         state.currentTrip = null;
         state.draft = null;
+        state.activeMemberId = null;
         await refreshTripsAndCurrent();
         return;
       }
@@ -678,6 +898,14 @@
 
   // 監聽子項目模式開關與金額即時變動
   document.addEventListener("change", (e) => {
+    if (e.target.id === "active-role-select" && state.currentTrip) {
+      state.activeMemberId = e.target.value;
+      state.chatHistory = [];
+      const m = getActiveMember(state.currentTrip);
+      render();
+      showToast(`已切換為「${m ? m.name : ""}」視角`, "success");
+      return;
+    }
     if (e.target.id === "toggle-subitem" && state.draft) {
       syncDraftInputsFromDom();
       const checked = e.target.checked;
@@ -748,18 +976,23 @@
         const tripName = document.getElementById("new-trip-name").value;
         const dateRange = document.getElementById("new-trip-date").value;
         const rawMembers = document.getElementById("new-trip-members").value;
-        const memberNames = rawMembers.split(/[,，、\n]+/);
+        const saveToLibrary = document.getElementById("save-roles-checkbox")?.checked;
+        const memberNames = rawMembers.split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
         const newTrip = await getServices().DataService.createTrip({
           tripName,
           dateRange,
           memberNames,
           creator: state.user
         });
+        if (saveToLibrary && memberNames.length > 0) {
+          saveRolesList([...loadSavedRoles(), ...memberNames]);
+        }
         closeModal();
+        state.activeMemberId = null;
         await refreshTripsAndCurrent(newTrip.tripId);
         state.activeTab = "overview";
         render();
-        showToast(`已建立行程！邀請碼：${newTrip.inviteCode}`, "success");
+        showToast(`已建立行程（共 ${newTrip.members.length} 位角色）！`, "success");
         return;
       }
 
@@ -775,11 +1008,41 @@
       }
 
       if (formId === "add-member-form") {
-        const name = document.getElementById("guest-member-name").value;
-        state.currentTrip = await getServices().DataService.addGuestMember(state.currentTrip.tripId, name);
+        const raw = document.getElementById("guest-member-names").value;
+        const names = raw.split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
+        const result = await getServices().DataService.addMembersBatch(state.currentTrip.tripId, names);
+        state.currentTrip = result.trip;
+        // 若正在新增花費草稿中且是一般平分模式，順便把新角色自動納入分攤名單
+        if (state.draft && !state.draft.isSubItemSplit && state.draft.subItems[0]) {
+          result.added.forEach((m) => {
+            if (!state.draft.subItems[0].participantIds.includes(m.memberId)) {
+              state.draft.subItems[0].participantIds.push(m.memberId);
+            }
+          });
+        }
         closeModal();
         render();
-        showToast(`已新增成員「${name}」`, "success");
+        showToast(`已成功新增 ${result.added.length} 位角色：${result.added.map((m) => m.name).join("、")}`, "success");
+        return;
+      }
+
+      if (formId === "rename-member-form") {
+        const mid = e.target.dataset.memberId;
+        const newName = document.getElementById("rename-member-input").value;
+        state.currentTrip = await getServices().DataService.renameMember(state.currentTrip.tripId, mid, newName);
+        closeModal();
+        render();
+        showToast(`已更名為「${newName.trim()}」`, "success");
+        return;
+      }
+
+      if (formId === "saved-roles-form") {
+        const raw = document.getElementById("saved-roles-textarea").value;
+        const names = raw.split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
+        const saved = saveRolesList(names);
+        closeModal();
+        render();
+        showToast(`已儲存常用角色庫（共 ${saved.length} 位）`, "success");
         return;
       }
 
@@ -826,7 +1089,9 @@
           sendBtn2.textContent = "思考中...";
         }
         const settlement = Engine.calculateTripSettlement(state.currentTrip.members, state.currentTrip.expenses);
-        const answer = await getServices().AiService.askTripAssistant(q, state.currentTrip, settlement, state.user);
+        const activeM = getActiveMember(state.currentTrip);
+        const aiUser = activeM ? { uid: "__view_" + activeM.memberId, displayName: activeM.name } : state.user;
+        const answer = await getServices().AiService.askTripAssistant(q, state.currentTrip, settlement, aiUser);
         state.chatHistory.push({ role: "bot", text: answer });
         showAiAssistantModal();
         return;
